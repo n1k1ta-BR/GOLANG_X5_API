@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -86,4 +88,61 @@ func (r *OrderRepository) Create(ctx context.Context, value order.Order) (order.
 	}
 
 	return value, nil
+}
+
+func (r *OrderRepository) GetByID(ctx context.Context, id int64) (order.Order, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+
+	tx, err := r.db.BeginTxx(ctx, &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	if err != nil {
+		return order.Order{}, fmt.Errorf("begin read transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var ord order.Order
+
+	const getOrder = `
+        SELECT id, total_price AS totalprice, status, created_at AS createdat
+        FROM orders
+        WHERE id = $1`
+
+	err = tx.GetContext(ctx, &ord, getOrder, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return order.Order{}, order.ErrOrderNotFound
+	}
+
+	if err != nil {
+		return order.Order{}, fmt.Errorf("get order: %w", err)
+	}
+
+	// Получаем товары
+	const getItems = `
+        SELECT name, quantity, price
+        FROM order_items
+        WHERE order_id = $1
+        ORDER BY id`
+
+	if err := tx.SelectContext(ctx, &ord.Items, getItems, id); err != nil {
+		return order.Order{}, fmt.Errorf("get items: %w", err)
+	}
+
+	const getHistory = `
+        SELECT status, changed_at AS changedat
+        FROM order_status_history
+        WHERE order_id = $1
+        ORDER BY id`
+
+	if err := tx.SelectContext(ctx, &ord.History, getHistory, id); err != nil {
+		return order.Order{}, fmt.Errorf("get history: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return order.Order{}, fmt.Errorf("commit read transaction: %w", err)
+	}
+
+	return ord, nil
 }
