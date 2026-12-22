@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 
+	"example.com/order-service/internal/config"
 	"example.com/order-service/internal/handler"
 	"example.com/order-service/internal/repository/memory"
 	"example.com/order-service/internal/service"
@@ -18,11 +19,16 @@ import (
 // @schemes http
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	cfg, err := config.Load()
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		os.Exit(1)
+	}
 	repository := memory.NewOrderRepository()
 	orderService := service.NewOrderService(repository)
 	router := handler.NewRouter(orderService, logger)
 
-	address := envOrDefault("HTTP_ADDR", ":8080")
+	address := cfg.HTTPAddr
 	logger.Info("starting HTTP server", slog.String("address", address))
 
 	server := &http.Server{
@@ -34,11 +40,4 @@ func main() {
 		logger.Error("HTTP server stopped", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
-}
-
-func envOrDefault(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
 }
