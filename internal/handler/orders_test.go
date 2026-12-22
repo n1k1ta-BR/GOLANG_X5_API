@@ -188,3 +188,123 @@ func TestInternalError(t *testing.T) {
 		})
 	}
 }
+
+func createTestOrder(t *testing.T, router http.Handler) (string, order.Order) { //вспомогательная для теста ручек
+	t.Helper()
+
+	body := `{
+        "items": [
+            {"name":"Keyboard","quantity":2,"price":500}
+        ]
+    }`
+
+	rec := sendRequest(router, http.MethodPost, "/api/v1/orders", body)
+
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	location := rec.Header().Get("Location")
+	require.NotEmpty(t, location)
+
+	var created order.Order
+
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	return location, created
+}
+
+func TestHealth(t *testing.T) {
+	router := newTestRouter()
+
+	rec := sendRequest(router, http.MethodGet, "/health", "")
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"status":"ok"}`, rec.Body.String())
+}
+
+func TestGetOrder(t *testing.T) {
+	router := newTestRouter()
+
+	location, created := createTestOrder(t, router)
+
+	rec := sendRequest(router, http.MethodGet, location, "")
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got order.Order
+
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Equal(t, created, got)
+}
+
+func TestListOrders(t *testing.T) {
+	router := newTestRouter()
+
+	_, created := createTestOrder(t, router)
+
+	rec := sendRequest(router, http.MethodGet, "/api/v1/orders", "")
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var orders []order.Order
+
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &orders))
+	require.Equal(t, []order.Order{created}, orders)
+}
+
+func TestUpdateStatus(t *testing.T) {
+	router := newTestRouter()
+
+	location, created := createTestOrder(t, router)
+
+	rec := sendRequest(
+		router,
+		http.MethodPatch,
+		location+"/status",
+		`{"status":"processing"}`,
+	)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var updated order.Order
+
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+
+	require.Equal(t, created.ID, updated.ID)
+	require.Equal(t, order.StatusProcessing, updated.Status)
+}
+
+func TestOrderHistory(t *testing.T) {
+	router := newTestRouter()
+
+	location, _ := createTestOrder(t, router)
+
+	patch := sendRequest(
+		router,
+		http.MethodPatch,
+		location+"/status",
+		`{"status":"processing"}`,
+	)
+
+	require.Equal(t, http.StatusOK, patch.Code)
+
+	rec := sendRequest(
+		router,
+		http.MethodGet,
+		location+"/history",
+		"",
+	)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var history []order.StatusChange
+
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &history))
+
+	require.Len(t, history, 2)
+
+	require.Equal(t, order.StatusNew, history[0].Status)
+	require.Equal(t, order.StatusProcessing, history[1].Status)
+
+	require.False(t, history[0].ChangedAt.IsZero())
+	require.False(t, history[1].ChangedAt.Before(history[0].ChangedAt))
+}
