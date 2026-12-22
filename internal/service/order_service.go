@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ func (s *OrderService) Create(ctx context.Context, input order.CreateOrderInput)
 	if len(input.Items) == 0 {
 		return order.Order{}, order.ErrInvalidOrder
 	}
-	totalPrice := int64(0) //кроме как int64 защиты от переполнения нет, я хз
+	totalPrice := int64(0)
 	for _, item := range input.Items {
 		item.Name = strings.TrimSpace(item.Name)
 		if item.Name == "" {
@@ -30,7 +31,14 @@ func (s *OrderService) Create(ctx context.Context, input order.CreateOrderInput)
 		if item.Quantity <= 0 || item.Price <= 0 {
 			return order.Order{}, order.ErrInvalidOrder
 		}
-		totalPrice += item.Price * int64(item.Quantity)
+		if item.Price > math.MaxInt64/int64(item.Quantity) {
+			return order.Order{}, order.ErrInvalidOrder
+		}
+		itemTotal := item.Price * int64(item.Quantity)
+		if totalPrice > math.MaxInt64-itemTotal {
+			return order.Order{}, order.ErrInvalidOrder
+		}
+		totalPrice += itemTotal
 	}
 	now := time.Now()
 	history := []order.StatusChange{{Status: order.StatusNew, ChangedAt: now}}

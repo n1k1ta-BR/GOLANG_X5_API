@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"example.com/order-service/internal/order"
@@ -61,6 +62,8 @@ func TestCreate(t *testing.T) {
 		{"отрицательное количество", []order.Item{{Name: "Чай", Quantity: -1, Price: 100}}, 0, false},
 		{"нулевая цена", []order.Item{{Name: "Чай", Quantity: 1, Price: 0}}, 0, false},
 		{"отрицательная цена", []order.Item{{Name: "Чай", Quantity: 1, Price: -100}}, 0, false},
+		{"цена MaxINT * x", []order.Item{{Name: "Чай", Quantity: 2, Price: math.MaxInt64}}, 0, false},
+		{"переполнение при сложении", []order.Item{{Name: "Чай", Quantity: 1, Price: math.MaxInt64}, {Name: "Сок", Quantity: 1, Price: 1}}, 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
