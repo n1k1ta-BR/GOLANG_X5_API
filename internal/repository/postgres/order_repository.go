@@ -146,3 +146,28 @@ func (r *OrderRepository) GetByID(ctx context.Context, id int64) (order.Order, e
 
 	return ord, nil
 }
+
+func (r *OrderRepository) List(ctx context.Context) ([]order.Order, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+
+	var ids []int64 // все айдишники
+
+	err := r.db.SelectContext(ctx, &ids, "SELECT id FROM orders ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("list order IDs: %w", err)
+	}
+
+	orders := make([]order.Order, 0, len(ids))
+
+	for _, id := range ids {
+		ord, err := r.GetByID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("get order %d: %w", id, err)
+		}
+
+		orders = append(orders, ord)
+	}
+
+	return orders, nil
+}
