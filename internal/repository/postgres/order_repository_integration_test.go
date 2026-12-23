@@ -1,3 +1,7 @@
+//go:build integration
+
+//тег интеграционных тестов
+
 package postgres
 
 import (
@@ -8,6 +12,7 @@ import (
 
 	"example.com/order-service/internal/order"
 	"example.com/order-service/internal/service"
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
@@ -58,7 +63,7 @@ func TestOrderAfterReconnect(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Удаляем тестовый заказ после завершения теста
+	//удаляем тестовый заказ после завершения теста
 	defer func() {
 		cleanupDB := openTestDB(t)
 
@@ -95,4 +100,105 @@ func TestOrderAfterReconnect(t *testing.T) {
 	require.Len(t, got.History, 2)
 	require.Equal(t, order.StatusNew, got.History[0].Status)
 	require.Equal(t, order.StatusProcessing, got.History[1].Status)
+}
+
+func openRollbackDB(t *testing.T, ctx context.Context) *sqlx.DB { //временные копии таблиц для проверки rallback
+	t.Helper()
+
+	db := openTestDB(t)
+	db.SetMaxOpenConns(1)
+
+	for _, table := range []string{
+		"orders",
+		"order_items",
+		"order_status_history",
+	} {
+		query := "CREATE TEMP TABLE " + table +
+			" (LIKE " + table + " INCLUDING ALL)"
+
+		_, err := db.ExecContext(ctx, query)
+		require.NoError(t, err)
+	}
+
+	return db
+}
+
+func TestCreateRollback(t *testing.T) { //при создании заказа
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	db := openRollbackDB(t, ctx)
+	repo := NewOrderRepository(db, 3*time.Second)
+
+	//создаём заказ с некорректным вторым товаром
+	_, err := repo.Create(ctx, order.Order{
+		Status:     order.StatusNew,
+		CreatedAt:  time.Now(),
+		TotalPrice: 600,
+		Items: []order.Item{
+			{Name: "Чай", Quantity: 2, Price: 300},
+			{Name: "Сок", Quantity: 0, Price: 100},
+		},
+	})
+
+	var pgErr *pgconn.PgError
+
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "order_items_quantity_check", pgErr.ConstraintName)
+
+	for _, table := range []string{
+		"orders",
+		"order_items",
+		"order_status_history",
+	} {
+		var count int
+
+		err = db.GetContext(ctx, &count,
+			"SELECT count(*) FROM pg_temp."+table,
+		)
+
+		require.NoError(t, err)
+		require.Zero(t, count, table) //полностью ли откатилась?
+	}
+}
+
+func TestUpdateRollback(t *testing.T) { //при обновлении заказа
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	db := openRollbackDB(t, ctx)
+	repo := NewOrderRepository(db, 3*time.Second)
+	svc := service.NewOrderService(repo)
+
+	created, err := svc.Create(ctx, order.CreateOrderInput{
+		Items: []order.Item{
+			{Name: "Чай", Quantity: 2, Price: 300},
+		},
+	})
+	require.NoError(t, err)
+
+	// Искусственно создаём ошибку записи истории
+	_, err = db.ExecContext(ctx, `
+        ALTER TABLE pg_temp.order_status_history
+        ADD CONSTRAINT fail_processing 
+        CHECK (status <> 'processing')
+    `) //добавляем ограничение и проверяем условие перед созранением
+	require.NoError(t, err)
+
+	//пытаемся изменить статус
+	_, err = svc.UpdateStatus(ctx, created.ID, order.StatusProcessing)
+
+	var pgErr *pgconn.PgError
+
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "fail_processing", pgErr.ConstraintName)
+
+	// Повторно получаем заказ из БД
+	got, err := repo.GetByID(ctx, created.ID)
+	require.NoError(t, err)
+
+	require.Equal(t, order.StatusNew, got.Status) //проверка на rollback
+	require.Equal(t, created.History, got.History)
 }
