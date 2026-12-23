@@ -18,6 +18,8 @@ type Config struct {
 	WorkerCount     int
 	WorkerQueueSize int
 	WorkerTaskDelay time.Duration
+
+	ShutdownTimeout time.Duration
 }
 
 func Load() (Config, error) {
@@ -68,6 +70,11 @@ func Load() (Config, error) {
 	cfg.WorkerTaskDelay, err = time.ParseDuration(os.Getenv("WORKER_TASK_DELAY"))
 	if err != nil || cfg.WorkerTaskDelay < 0 {
 		return Config{}, errors.New("WORKER_TASK_DELAY must be a non-negative duration")
+	}
+	// получаем параметры shutdown
+	cfg.ShutdownTimeout, err = time.ParseDuration(os.Getenv("SHUTDOWN_TIMEOUT"))
+	if err != nil || cfg.ShutdownTimeout <= 0 {
+		return Config{}, errors.New("SHUTDOWN_TIMEOUT must be a positive duration")
 	}
 
 	return cfg, nil
