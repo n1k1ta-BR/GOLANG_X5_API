@@ -10,7 +10,7 @@ import (
 	"example.com/order-service/internal/config"
 	"example.com/order-service/internal/database"
 	"example.com/order-service/internal/handler"
-	"example.com/order-service/internal/repository/memory"
+	"example.com/order-service/internal/repository/postgres"
 	"example.com/order-service/internal/service"
 )
 
@@ -43,7 +43,7 @@ func run(logger *slog.Logger) error { //добавил чтобы defer db.close
 
 	logger.Info("PostgreSQL connected")
 
-	repository := memory.NewOrderRepository()
+	repository := postgres.NewOrderRepository(db, cfg.QueryTimeout)
 	orderService := service.NewOrderService(repository)
 	router := handler.NewRouter(orderService, logger)
 
