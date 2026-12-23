@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -43,7 +44,6 @@ func run(logger *slog.Logger) error { //добавил чтобы defer db.close
 	if err != nil {
 		return err
 	}
-	defer db.Close()
 
 	logger.Info("PostgreSQL connected")
 
@@ -66,25 +66,21 @@ func run(logger *slog.Logger) error { //добавил чтобы defer db.close
 
 	if err != nil {
 		cancel()
-		return err
+		return errors.Join(err, db.Close())
 	}
-
-	//останавливаем пул при выходе из run()
-	defer func() {
-		cancel()
-		pool.Wait()
-	}()
 
 	repository := postgres.NewOrderRepository(db, cfg.QueryTimeout)
 
-	orderService := service.NewOrderServiceWithNotifications(repository, func(id int64) {
-		if !pool.TrySubmit(id) {
-			logger.Warn(
-				"notification skipped: queue full or pool stopped",
-				"order_id", id,
-			)
-		}
-	},
+	orderService := service.NewOrderServiceWithNotifications(
+		repository,
+		func(id int64) {
+			if !pool.TrySubmit(id) {
+				logger.Warn(
+					"notification skipped: queue full or pool stopped",
+					"order_id", id,
+				)
+			}
+		},
 	)
 
 	router := handler.NewRouter(orderService, logger)
@@ -114,33 +110,69 @@ func run(logger *slog.Logger) error { //добавил чтобы defer db.close
 		serverErr <- server.ListenAndServe()
 	}()
 
-	// Ожидаем ошибку сервера или сигнал остановки
+	var result error
+
+	// Ожидаем сигнал ОС или ошибку HTTP-сервера
 	select {
 	case err := <-serverErr:
-		if err == http.ErrServerClosed {
-			return nil
+		if !errors.Is(err, http.ErrServerClosed) {
+			result = err
 		}
-		return err
 
 	case <-signalCtx.Done():
-		stop()
-		logger.Info("shutdown started")
 	}
 
-	// Создаём контекст с таймаутом остановки
-	shutdownCtx, cancelShutdown := context.WithTimeout(
+	stop()
+
+	logger.Info("shutdown started")
+
+	// Общий таймаут остановки
+	ctx, cancelShutdown := context.WithTimeout(
 		context.Background(),
 		cfg.ShutdownTimeout,
 	)
 	defer cancelShutdown()
 
-	// Корректно останавливаем HTTP-сервер
-	if err := server.Shutdown(shutdownCtx); err != nil { //server.Shutdown прекращает приём новых запросов и ожидает завершения активных
-		server.Close() //close принудительно закрывает соединения HTTP
-		return err
+	//Останавливаем HTTP-сервер
+	if err := server.Shutdown(ctx); err != nil {
+		logger.Warn("forcing HTTP shutdown", "error", err)
+
+		result = errors.Join(result, err, server.Close())
+	} else {
+		logger.Info("HTTP server stopped")
 	}
 
-	logger.Info("HTTP server stopped")
+	//отправляем сигнал остановки воркерам
+	cancel()
 
-	return nil
+	//ожидаем завершения воркеров
+	workersDone := make(chan struct{})
+
+	go func() {
+		pool.Wait()
+		close(workersDone)
+	}()
+
+	select {
+	case <-workersDone:
+		logger.Info("worker pool stopped")
+
+	case <-ctx.Done():
+		logger.Warn("worker shutdown timeout")
+		result = errors.Join(result, ctx.Err())
+	}
+
+	// 4. Закрываем PostgreSQL
+	if err := db.Close(); err != nil {
+		result = errors.Join(result, err)
+	} else {
+		logger.Info("PostgreSQL closed")
+	}
+
+	//  Завершаем приложение
+	if result == nil {
+		logger.Info("shutdown completed")
+	}
+
+	return result
 }
