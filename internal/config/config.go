@@ -14,6 +14,10 @@ type Config struct {
 	MaxIdleConns    int
 	ConnMaxLifetime time.Duration
 	QueryTimeout    time.Duration
+
+	WorkerCount     int
+	WorkerQueueSize int
+	WorkerTaskDelay time.Duration
 }
 
 func Load() (Config, error) {
@@ -48,6 +52,22 @@ func Load() (Config, error) {
 	cfg.QueryTimeout, err = time.ParseDuration(os.Getenv("DB_QUERY_TIMEOUT"))
 	if err != nil || cfg.QueryTimeout <= 0 {
 		return Config{}, errors.New("DB_QUERY_TIMEOUT must be a positive duration")
+	}
+
+	//параметры воркерпулла
+	cfg.WorkerCount, err = strconv.Atoi(os.Getenv("WORKER_COUNT"))
+	if err != nil || cfg.WorkerCount <= 0 {
+		return Config{}, errors.New("WORKER_COUNT must be a positive integer")
+	}
+
+	cfg.WorkerQueueSize, err = strconv.Atoi(os.Getenv("WORKER_QUEUE_SIZE"))
+	if err != nil || cfg.WorkerQueueSize <= 0 {
+		return Config{}, errors.New("WORKER_QUEUE_SIZE must be a positive integer")
+	}
+
+	cfg.WorkerTaskDelay, err = time.ParseDuration(os.Getenv("WORKER_TASK_DELAY"))
+	if err != nil || cfg.WorkerTaskDelay < 0 {
+		return Config{}, errors.New("WORKER_TASK_DELAY must be a non-negative duration")
 	}
 
 	return cfg, nil

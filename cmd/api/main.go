@@ -12,6 +12,7 @@ import (
 	"example.com/order-service/internal/handler"
 	"example.com/order-service/internal/repository/postgres"
 	"example.com/order-service/internal/service"
+	"example.com/order-service/internal/worker"
 )
 
 // @title API заказов
@@ -43,8 +44,46 @@ func run(logger *slog.Logger) error { //добавил чтобы defer db.close
 
 	logger.Info("PostgreSQL connected")
 
+	// poolctx
+	poolCtx, cancel := context.WithCancel(context.Background())
+
+	//cоздаём обработчик уведомлений
+	notify := worker.NewNotificationHandler(
+		logger,
+		cfg.WorkerTaskDelay,
+	)
+
+	// Создаём и запускаем пул
+	pool, err := worker.New(
+		poolCtx,
+		cfg.WorkerCount,
+		cfg.WorkerQueueSize,
+		notify,
+	)
+
+	if err != nil {
+		cancel()
+		return err
+	}
+
+	//останавливаем пул при выходе из run()
+	defer func() {
+		cancel()
+		pool.Wait()
+	}()
+
 	repository := postgres.NewOrderRepository(db, cfg.QueryTimeout)
-	orderService := service.NewOrderService(repository)
+
+	orderService := service.NewOrderServiceWithNotifications(repository, func(id int64) {
+		if !pool.TrySubmit(id) {
+			logger.Warn(
+				"notification skipped: queue full or pool stopped",
+				"order_id", id,
+			)
+		}
+	},
+	)
+
 	router := handler.NewRouter(orderService, logger)
 
 	server := &http.Server{

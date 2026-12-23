@@ -12,10 +12,21 @@ import (
 
 type OrderService struct {
 	repository order.Repository
+	onCreated  func(int64) //вызывается после успешного создания заказа и принимает его ID
 }
 
 func NewOrderService(repository order.Repository) *OrderService {
 	return &OrderService{repository: repository}
+}
+
+func NewOrderServiceWithNotifications( //добавил когда пулл делал
+	repository order.Repository,
+	onCreated func(int64),
+) *OrderService {
+	return &OrderService{
+		repository: repository,
+		onCreated:  onCreated,
+	}
 }
 
 func (s *OrderService) Create(ctx context.Context, input order.CreateOrderInput) (order.Order, error) {
@@ -53,8 +64,13 @@ func (s *OrderService) Create(ctx context.Context, input order.CreateOrderInput)
 
 	res, err := s.repository.Create(ctx, ord)
 	if err != nil {
-		return order.Order{}, fmt.Errorf("InternalError: %w", err) //у меня из repo.Create всегда nil возвращается, но если (в теории) там возникает ошибка, то это 500
+		return order.Order{}, fmt.Errorf("create order: %w", err)
 	}
+
+	if s.onCreated != nil {
+		s.onCreated(res.ID)
+	}
+
 	return res, nil
 }
 
