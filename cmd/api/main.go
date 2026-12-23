@@ -7,6 +7,9 @@ import (
 
 	"context"
 
+	"os/signal"
+	"syscall"
+
 	"example.com/order-service/internal/config"
 	"example.com/order-service/internal/database"
 	"example.com/order-service/internal/handler"
@@ -91,11 +94,53 @@ func run(logger *slog.Logger) error { //добавил чтобы defer db.close
 		Handler: router,
 	}
 
-	logger.Info("starting HTTP server", "address", cfg.HTTPAddr)
+	// добавил дальше в разработке shutdown: заменил server.ListenAndServe() (блокировала проход дальше, теперь - HTTP работает в отдельной горутине)
 
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	// Создаём контекст для перехвата сигналов ОС
+	signalCtx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt, //SIGINT
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	//канал для получения ошибки HTTP-сервера
+	serverErr := make(chan error, 1)
+
+	// Запускаем HTTP-сервер в отдельной горутине
+	go func() {
+		logger.Info("starting HTTP server", "address", cfg.HTTPAddr)
+
+		serverErr <- server.ListenAndServe()
+	}()
+
+	// Ожидаем ошибку сервера или сигнал остановки
+	select {
+	case err := <-serverErr:
+		if err == http.ErrServerClosed {
+			return nil
+		}
+		return err
+
+	case <-signalCtx.Done():
+		stop()
+		logger.Info("shutdown started")
+	}
+
+	// Создаём контекст с таймаутом остановки
+	shutdownCtx, cancelShutdown := context.WithTimeout(
+		context.Background(),
+		cfg.ShutdownTimeout,
+	)
+	defer cancelShutdown()
+
+	// Корректно останавливаем HTTP-сервер
+	if err := server.Shutdown(shutdownCtx); err != nil { //server.Shutdown прекращает приём новых запросов и ожидает завершения активных
+		server.Close() //close принудительно закрывает соединения HTTP
 		return err
 	}
+
+	logger.Info("HTTP server stopped")
 
 	return nil
 }
