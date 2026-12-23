@@ -202,3 +202,93 @@ func TestUpdateRollback(t *testing.T) { //при обновлении заказ
 	require.Equal(t, order.StatusNew, got.Status) //проверка на rollback
 	require.Equal(t, created.History, got.History)
 }
+
+func TestConcurrentUpdateStatus(t *testing.T) { //тест на конкурентное изменение статуса
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Создаём два независимых подключения
+	db := openTestDB(t) //Временные таблицы PostgreSQL доступны только внутри создавшей их сессии, поэтому используем обыный openTestDB
+	repo := NewOrderRepository(db, 3*time.Second)
+
+	svc1 := service.NewOrderService(repo)
+	svc2 := service.NewOrderService(
+		NewOrderRepository(openTestDB(t), 3*time.Second),
+	)
+
+	// Создаём заказ
+	created, err := svc1.Create(ctx, order.CreateOrderInput{
+		Items: []order.Item{
+			{Name: "Чай", Quantity: 2, Price: 300},
+		},
+	})
+	require.NoError(t, err)
+
+	// Удаляем заказ после теста
+	t.Cleanup(func() {
+		cleanupCtx, stop := context.WithTimeout(
+			context.Background(), 3*time.Second,
+		)
+		defer stop()
+
+		_, err := db.ExecContext(cleanupCtx,
+			"DELETE FROM orders WHERE id = $1", created.ID,
+		)
+		require.NoError(t, err)
+	})
+
+	// Переводим заказ в processing
+	_, err = svc1.UpdateStatus(ctx, created.ID, order.StatusProcessing)
+	require.NoError(t, err)
+
+	// Структура для хранения результата горутины
+	type result struct {
+		status order.Status
+		err    error
+	}
+
+	// Создаём каналы
+	start := make(chan struct{})
+	results := make(chan result, 2)
+
+	// Функция изменения статуса
+	update := func(svc *service.OrderService, status order.Status) {
+		<-start
+
+		_, err := svc.UpdateStatus(ctx, created.ID, status)
+
+		results <- result{
+			status: status,
+			err:    err,
+		}
+	}
+
+	// Запускаем две горутины
+	go update(svc1, order.StatusCompleted)
+	go update(svc2, order.StatusCancelled)
+
+	// Стартуем две горутины
+	close(start)
+
+	first := <-results
+	second := <-results
+
+	// Помещаем успешный результат в first
+	if first.err != nil {
+		first, second = second, first
+	}
+
+	require.NoError(t, first.err)
+	require.ErrorIs(t, second.err, order.ErrInvalidStatusTransition)
+
+	// Получаем итоговое состояние заказа
+	got, err := repo.GetByID(ctx, created.ID)
+	require.NoError(t, err)
+
+	// Проверяем статус и историю
+	require.Equal(t, first.status, got.Status)
+	require.Len(t, got.History, 3)
+	require.Equal(t, order.StatusNew, got.History[0].Status)
+	require.Equal(t, order.StatusProcessing, got.History[1].Status)
+	require.Equal(t, first.status, got.History[2].Status)
+}
